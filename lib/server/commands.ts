@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { findBlender, localTools } from "@/config/localTools";
 import type { OrchestrateRequest, RenderOptions, ToolId, ToolStatus } from "@/types/orchestrate";
+import { SetupError } from "./guard";
 import { RENDER_DIR } from "./renders";
 
 export interface Command {
@@ -12,9 +13,6 @@ export interface Command {
   /** Tên bộ file kết quả, chỉ có với Blender. */
   renderName?: string;
 }
-
-/** Lỗi do người dùng sửa được, nội dung hiện thẳng lên giao diện. */
-export class SetupError extends Error {}
 
 const INPUT_TYPES = [".blend", ".glb", ".gltf", ".fbx", ".obj"];
 
@@ -41,10 +39,22 @@ export function toolStatuses(): Record<ToolId, ToolStatus> {
   };
 }
 
-function blenderCommand(prompt: string, options: RenderOptions, dryRun: boolean): Command {
-  const blender = findBlender();
-  if (!blender && !dryRun) throw new SetupError(BLENDER_MISSING);
+/** Kịch bản do AI viết, đã lưu ra file cho script Blender đọc. */
+export interface ScriptFiles {
+  renderName: string;
+  scriptJson: string;
+  refsJson: string;
+}
 
+export const newRenderName = () => `render-${Date.now()}`;
+
+export const scriptFilesFor = (renderName: string): ScriptFiles => ({
+  renderName,
+  scriptJson: path.join(RENDER_DIR, `${renderName}-script.json`),
+  refsJson: path.join(RENDER_DIR, `${renderName}-refs.json`),
+});
+
+function inputFileOf(options: RenderOptions, prompt: string): string {
   const inputFile = options.inputFile.trim().replace(/^"|"$/g, "");
   if (inputFile) {
     if (!INPUT_TYPES.includes(path.extname(inputFile).toLowerCase())) {
@@ -56,8 +66,15 @@ function blenderCommand(prompt: string, options: RenderOptions, dryRun: boolean)
   } else if (!prompt) {
     throw new SetupError("Gõ mô tả vật thể, hoặc chọn file gốc trong phần Tuỳ chọn.");
   }
+  return inputFile;
+}
 
-  const renderName = `render-${Date.now()}`;
+function blenderCommand(prompt: string, options: RenderOptions, dryRun: boolean, script?: ScriptFiles): Command {
+  const blender = findBlender();
+  if (!blender && !dryRun) throw new SetupError(BLENDER_MISSING);
+
+  const inputFile = script ? "" : inputFileOf(options, prompt);
+  const renderName = script?.renderName ?? newRenderName();
   return {
     file: blender ?? "blender.exe",
     renderName,
@@ -75,8 +92,9 @@ function blenderCommand(prompt: string, options: RenderOptions, dryRun: boolean)
       `--prompt=${prompt}`,
       `--output=${path.join(RENDER_DIR, `${renderName}.png`)}`,
       ...(inputFile ? [`--input=${inputFile}`] : []),
+      ...(script ? [`--script-json=${script.scriptJson}`, `--refs-json=${script.refsJson}`] : []),
       `--preset=${options.preset}`,
-      `--resolution=${options.resolution}`,
+      `--res=${options.resolution}`,
       `--samples=${options.samples}`,
       options.denoise ? "--denoise" : "--no-denoise",
       options.draco ? "--draco" : "--no-draco",
@@ -84,9 +102,9 @@ function blenderCommand(prompt: string, options: RenderOptions, dryRun: boolean)
   };
 }
 
-export function buildCommand(request: OrchestrateRequest): Command {
+export function buildCommand(request: OrchestrateRequest, script?: ScriptFiles): Command {
   const { tool, prompt, dryRun } = request;
-  if (tool === "blender") return blenderCommand(prompt, request.options!, dryRun);
+  if (tool === "blender") return blenderCommand(prompt, request.options!, dryRun, script);
 
   const status = toolStatuses()[tool];
   if (!status.ready && !dryRun) throw new SetupError(status.detail);

@@ -1,14 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ExecutionPlan, RenderScript } from "@/lib/pipelineSchemas";
 import type {
   OrchestrateEvent,
   OrchestrateRequest,
   OrchestrateStatus,
+  PipelineRequest,
+  ReferenceImage,
   RenderResult,
+  StageId,
+  StageStatus,
   ToolId,
   Understood,
 } from "@/types/orchestrate";
+
+export interface Stage {
+  id: StageId;
+  status: StageStatus;
+  message: string;
+}
 
 export interface Job {
   tool: ToolId;
@@ -27,12 +38,31 @@ export interface Job {
   understood?: Understood;
   lines: string[];
   result?: RenderResult;
+  /** Các giai đoạn theo thứ tự chạy. Rỗng nếu không qua dây chuyền AI. */
+  stages: Stage[];
+  script?: RenderScript;
+  plan?: ExecutionPlan;
+  references: ReferenceImage[];
 }
 
 const MAX_LINES = 400;
 
 function applyEvent(job: Job, event: OrchestrateEvent): Job {
   switch (event.type) {
+    case "stage": {
+      const { stage: id, status, message } = event;
+      const known = job.stages.some((s) => s.id === id);
+      return {
+        ...job,
+        stages: known
+          ? job.stages.map((s) => (s.id === id ? { id, status, message } : s))
+          : [...job.stages, { id, status, message }],
+      };
+    }
+    case "script":
+      return { ...job, script: event.script };
+    case "plan":
+      return { ...job, plan: event.plan };
     case "command":
       return { ...job, command: event.command };
     case "progress": {
@@ -52,11 +82,18 @@ function applyEvent(job: Job, event: OrchestrateEvent): Job {
         finishedAt: Date.now(),
       };
     case "error":
-      return { ...job, phase: "error", message: event.message, finishedAt: Date.now() };
+      return {
+        ...job,
+        phase: "error",
+        message: event.message,
+        finishedAt: Date.now(),
+        // Bấm Dừng hoặc mất kết nối thì giai đoạn đang chạy không tự báo lại.
+        stages: job.stages.map((s) => (s.status === "running" ? { ...s, status: "error" } : s)),
+      };
   }
 }
 
-/** Gửi việc cho /api/orchestrate và đọc tiến độ trả về theo từng dòng. */
+/** Gửi việc cho máy chủ và đọc tiến độ trả về theo từng dòng. */
 export function useOrchestrator() {
   const [status, setStatus] = useState<OrchestrateStatus | null>(null);
   const [latest, setLatest] = useState<RenderResult | null>(null);
@@ -73,11 +110,13 @@ export function useOrchestrator() {
       .catch(() => setStatus(null));
   }, []);
 
-  const run = useCallback(async (request: OrchestrateRequest): Promise<Job["phase"]> => {
+  /** Có `tool` thì chạy thẳng công cụ đó, không thì chạy dây chuyền AI hai giai đoạn. */
+  const run = useCallback(async (request: OrchestrateRequest | PipelineRequest): Promise<Job["phase"]> => {
+    const pipeline = !("tool" in request);
     const controller = new AbortController();
     abort.current = controller;
     let current: Job = {
-      tool: request.tool,
+      tool: pipeline ? "blender" : request.tool,
       phase: "running",
       dryRun: request.dryRun,
       command: "",
@@ -86,6 +125,8 @@ export function useOrchestrator() {
       startedAt: Date.now(),
       finishedAt: null,
       lines: [],
+      stages: [],
+      references: pipeline ? request.references : [],
     };
     const update = (event: OrchestrateEvent) => {
       current = applyEvent(current, event);
@@ -95,7 +136,7 @@ export function useOrchestrator() {
     setJob(current);
 
     try {
-      const response = await fetch("/api/orchestrate", {
+      const response = await fetch(pipeline ? "/api/pipeline/run" : "/api/orchestrate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(request),

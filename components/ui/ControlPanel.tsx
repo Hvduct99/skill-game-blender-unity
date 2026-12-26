@@ -3,6 +3,7 @@
 import {
   ChevronDown,
   ClipboardList,
+  KeyRound,
   LocateFixed,
   Plus,
   RotateCw,
@@ -19,12 +20,15 @@ interface Props {
   farms: Farm[];
   selectedId: string | null;
   tasksLeft: number;
+  /** null khi chưa tải xong. */
+  keyCount: number | null;
   autoRotate: boolean;
   flowing: boolean;
   onToggleOpen: () => void;
   onSelect: (id: string) => void;
   onAdd: () => void;
   onTasks: () => void;
+  onKeys: () => void;
   onReset: () => void;
   onAutoRotate: () => void;
   onFlow: () => void;
@@ -103,6 +107,10 @@ export function ControlPanel(props: Props) {
             <button type="button" className="btn-soft w-full" onClick={props.onTasks}>
               <ClipboardList className="h-4 w-4" /> Giao việc
               <span className="font-medium">({props.tasksLeft} việc chưa xong)</span>
+            </button>
+            <button type="button" className="btn-soft w-full" onClick={props.onKeys}>
+              <KeyRound className="h-4 w-4" /> Kho API key
+              {props.keyCount !== null && <span className="font-medium">({props.keyCount} key)</span>}
             </button>
           </div>
 

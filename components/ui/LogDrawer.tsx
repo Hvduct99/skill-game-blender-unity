@@ -1,11 +1,12 @@
 "use client";
 
-import { Box, ExternalLink, ImageOff } from "lucide-react";
+import { Box, Columns2, ExternalLink, ImageOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Job } from "@/lib/useOrchestrator";
 import type { RenderResult } from "@/types/orchestrate";
 import { CopyButton } from "./CopyButton";
 import { Dock } from "./Dock";
+import { ScriptView, StageList } from "./ScriptView";
 
 const SUBJECTS: Record<string, string> = {
   cup: "cốc", bottle: "chai", house: "nhà", tree: "cây", robot: "robot", crystal: "pha lê", ball: "quả cầu",
@@ -42,10 +43,12 @@ interface Props {
   job: Job | null;
   latest: RenderResult | null;
   onOpenModel: (result: RenderResult) => void;
+  /** Có khi lượt này hoặc ảnh mới nhất dùng ảnh tham chiếu. */
+  onCompare?: () => void;
   onClose: () => void;
 }
 
-export function LogDrawer({ job, latest, onOpenModel, onClose }: Props) {
+export function LogDrawer({ job, latest, onOpenModel, onCompare, onClose }: Props) {
   const elapsed = useElapsed(job);
   const missed = job?.understood && !job.understood.recognized;
 
@@ -69,6 +72,13 @@ export function LogDrawer({ job, latest, onOpenModel, onClose }: Props) {
           <p className={`mt-2 break-words text-sm ${job.phase === "error" ? "rounded-lg bg-red-50 p-3 text-red-900" : "text-stone-700"}`}>
             {job.message}
           </p>
+          {job.stages.length > 0 && <StageList stages={job.stages} />}
+          {job.phase === "running" && onCompare && (
+            <button type="button" className="btn-soft mt-3 w-full" onClick={onCompare}>
+              <Columns2 className="h-4 w-4" /> Mở khung so sánh với ảnh mẫu
+            </button>
+          )}
+          {job.script && <ScriptView script={job.script} plan={job.plan} />}
           {missed && (
             <p className="mt-2 rounded-lg bg-orange-50 p-3 text-sm text-orange-900">
               Prompt không có vật thể nào script biết dựng, nên kết quả là quả cầu mẫu. Mở phần Tuỳ chọn
@@ -144,6 +154,11 @@ export function LogDrawer({ job, latest, onOpenModel, onClose }: Props) {
                 <Box className="h-4 w-4" /> Mô hình ({formatSize(latest.glbBytes)})
               </button>
             </div>
+            {onCompare && job?.phase !== "running" && (
+              <button type="button" className="btn-soft mt-2 w-full" onClick={onCompare}>
+                <Columns2 className="h-4 w-4" /> So sánh với ảnh mẫu
+              </button>
+            )}
             <a
               href={`/renders/${latest.name}.blend`}
               download

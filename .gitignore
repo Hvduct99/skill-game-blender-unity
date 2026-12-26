@@ -5,3 +5,5 @@ next-env.d.ts
 .env*.local
 public/renders/*
 !public/renders/.gitkeep
+public/uploads/refs/*
+!public/uploads/refs/.gitkeep

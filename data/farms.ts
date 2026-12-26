@@ -1,14 +1,16 @@
 import type { Accent, BuildingType, Farm, FarmLink, FarmStatus } from "@/types/farm";
 
 export const BLENDER_HUB_ID = "blender";
+export const SCRIPT_FARM_ID = "script";
+export const WORKSHOP_ID = "claude";
 
-/** Ô [0, 0] là tâm đảo, dành cho Blender Hub. */
+/** Ô [0, 0] là tâm đảo, dành cho Blender Photoreal Hub. */
 export const INITIAL_FARMS: Farm[] = [
   {
     id: BLENDER_HUB_ID,
-    name: "Blender Hub",
+    name: "Blender Photoreal Hub",
     role: "Dựng cảnh, tối ưu và render ảnh chân thực bằng Cycles",
-    input: "Prompt, hoặc file .blend/.glb",
+    input: "Thông số dựng cảnh, prompt, hoặc file .blend/.glb",
     output: "Ảnh PNG 16-bit và file .glb",
     building: "studio",
     accent: "red",
@@ -17,11 +19,22 @@ export const INITIAL_FARMS: Farm[] = [
     tool: "blender",
   },
   {
-    id: "claude",
-    name: "Claude Desktop",
-    role: "Nghĩ ý tưởng và viết prompt cho Blender Hub",
-    input: "Yêu cầu của người dùng",
-    output: "Prompt mô tả vật thể",
+    id: SCRIPT_FARM_ID,
+    name: "Script Farm",
+    role: "Đọc yêu cầu và ảnh tham chiếu, viết kịch bản dựng cảnh bằng AI giá rẻ",
+    input: "Prompt và ảnh tham chiếu",
+    output: "Kịch bản: hình khối, máy ảnh, ánh sáng, vật liệu",
+    building: "barn",
+    accent: "coral",
+    status: "idle",
+    slot: [-1, 1],
+  },
+  {
+    id: WORKSHOP_ID,
+    name: "Claude Workshop",
+    role: "Biến kịch bản thành thông số chính xác cho Blender",
+    input: "Kịch bản và ảnh tham chiếu",
+    output: "Thông số dựng cảnh",
     building: "cottage",
     accent: "orange",
     status: "idle",
@@ -55,6 +68,7 @@ export const INITIAL_FARMS: Farm[] = [
 ];
 
 export const INITIAL_LINKS: FarmLink[] = [
+  { id: "script-claude", from: SCRIPT_FARM_ID, to: WORKSHOP_ID },
   { id: "claude-blender", from: "claude", to: "blender" },
   { id: "blender-cmd", from: "blender", to: "cmd" },
   { id: "cmd-unity", from: "cmd", to: "unity" },

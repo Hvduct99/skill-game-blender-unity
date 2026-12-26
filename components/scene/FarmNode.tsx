@@ -29,10 +29,12 @@ export function FarmNode({ farm, order, screen, selected, reducedMotion, onSelec
   const [hovered, setHovered] = useState(false);
   const root = useRef<THREE.Group>(null);
   const building = useRef<THREE.Group>(null);
+  const ring = useRef<THREE.MeshBasicMaterial>(null);
   const age = useRef(reducedMotion ? 1 : 0);
   const [x, z] = slotToWorld(farm.slot);
   const { base } = ACCENTS[farm.accent];
   const active = hovered || selected;
+  const running = farm.status === "running";
   useCursor(hovered);
   const pad = padRadius(farm);
 
@@ -48,10 +50,14 @@ export function FarmNode({ farm, order, screen, selected, reducedMotion, onSelec
   );
   useEffect(() => () => labelLayout.remove(farm.id), [farm.id]);
 
-  useFrame((_, rawDelta) => {
+  useFrame(({ clock }, rawDelta) => {
     const delta = Math.min(rawDelta, 0.05);
     age.current = Math.min(1, age.current + delta / 0.7);
     root.current?.scale.setScalar(Math.max(0.001, easeOutBack(age.current)));
+    // Trạm đang làm việc thì vòng sáng dưới chân nhấp nháy.
+    if (ring.current) {
+      ring.current.opacity = running && !reducedMotion ? 0.65 + 0.35 * Math.sin(clock.elapsedTime * 5) : 1;
+    }
     if (building.current) {
       building.current.position.y = THREE.MathUtils.damp(
         building.current.position.y,
@@ -83,12 +89,12 @@ export function FarmNode({ farm, order, screen, selected, reducedMotion, onSelec
           <cylinderGeometry args={[pad - 0.15, pad, 0.2, 48]} />
           <meshStandardMaterial color="#FBEBD0" />
         </mesh>
-        <mesh position={[0, 0.215, 0]} rotation={[-Math.PI / 2, 0, 0]} visible={active}>
+        <mesh position={[0, 0.215, 0]} rotation={[-Math.PI / 2, 0, 0]} visible={active || running}>
           <ringGeometry args={[pad - 0.55, pad - 0.15, 56]} />
-          <meshBasicMaterial color={base} toneMapped={false} />
+          <meshBasicMaterial ref={ring} color={base} toneMapped={false} transparent />
         </mesh>
         <group ref={building} position={[0, 0.2, 0]}>
-          <Building type={farm.building} accent={farm.accent} running={farm.status === "running"} screen={screen} />
+          <Building type={farm.building} accent={farm.accent} running={running} screen={screen} />
         </group>
       </group>
 

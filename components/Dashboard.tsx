@@ -2,18 +2,22 @@
 
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState } from "react";
-import { BLENDER_HUB_ID, INITIAL_FARMS, INITIAL_LINKS } from "@/data/farms";
+import { BLENDER_HUB_ID, INITIAL_FARMS, INITIAL_LINKS, SCRIPT_FARM_ID, WORKSHOP_ID } from "@/data/farms";
 import { findFreeSlot, padRadius, slotToWorld } from "@/lib/layout";
+import { useKeys } from "@/lib/useKeys";
 import { useOrchestrator } from "@/lib/useOrchestrator";
+import { useReferences } from "@/lib/useReferences";
 import { EMPTY_ORDER, serializeOrder, type ParsedOrders } from "@/lib/workOrder";
 import type { Farm, FarmLink, FarmStatus, NewFarmInput, WorkOrder } from "@/types/farm";
-import type { RenderOptions, RenderResult, ToolId } from "@/types/orchestrate";
+import type { RenderResult, StageId, ToolId } from "@/types/orchestrate";
 import type { FocusRequest } from "./scene/CameraRig";
+import { ApiKeyFactory } from "./keys/ApiKeyFactory";
 import { AddFarmForm } from "./ui/AddFarmForm";
+import { CompareViewer } from "./ui/CompareViewer";
 import { ControlPanel } from "./ui/ControlPanel";
 import { Inspector } from "./ui/Inspector";
 import { LogDrawer } from "./ui/LogDrawer";
-import { PromptBar } from "./ui/PromptBar";
+import { PromptBar, type RunInput } from "./ui/PromptBar";
 import { TaskBoard } from "./ui/TaskBoard";
 
 const FarmScene = dynamic(() => import("./scene/FarmScene"), {
@@ -35,8 +39,10 @@ type Panel =
   | { kind: "log" };
 
 const REM = 16;
-/** Phần đáy màn hình dành cho thanh prompt. */
-const PROMPT_SPACE = 7 * REM;
+
+/** Farm sáng đèn khi một giai đoạn chạy. Các công cụ còn lại tìm theo `farm.tool`. */
+const farmOfStage = (farm: Farm, stage: StageId) =>
+  stage === "script" ? farm.id === SCRIPT_FARM_ID : stage === "detail" ? farm.id === WORKSHOP_ID : farm.tool === stage;
 
 function useMediaQuery(query: string) {
   const [matches, setMatches] = useState(false);
@@ -64,12 +70,15 @@ export function Dashboard({ parsedOrders }: { parsedOrders: ParsedOrders }) {
   const [resetKey, setResetKey] = useState(0);
   const [autoRotate, setAutoRotate] = useState(false);
   const [flowing, setFlowing] = useState(true);
-  const [dryRunChoice, setDryRun] = useState<boolean | null>(null);
+  /** Luôn bắt đầu ở chế độ chạy thử: không gọi AI, không mở chương trình nào. */
+  const [dryRun, setDryRun] = useState(true);
+  const [promptHeight, setPromptHeight] = useState(7 * REM);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [model, setModel] = useState<RenderResult | null>(null);
   const { status, latest, job, run, stop } = useOrchestrator();
-
-  // Máy chưa có Blender thì mặc định bật chạy thử, trừ khi người dùng tự chọn.
-  const dryRun = dryRunChoice ?? (status ? !status.tools.blender.ready : false);
+  const keys = useKeys();
+  const refs = useReferences();
 
   const isMobile = useMediaQuery("(max-width: 767px)");
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
@@ -81,7 +90,7 @@ export function Dashboard({ parsedOrders }: { parsedOrders: ParsedOrders }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Đang mở khung xem 3D thì Esc chỉ đóng khung đó.
+      // Đang mở một khung nổi thì Esc chỉ đóng khung đó.
       if (e.key === "Escape" && !document.querySelector("dialog[open]")) setPanel({ kind: "none" });
     };
     window.addEventListener("keydown", onKey);
@@ -93,8 +102,8 @@ export function Dashboard({ parsedOrders }: { parsedOrders: ParsedOrders }) {
     [parsedOrders],
   );
 
-  // Thiếu Blender thì thanh prompt cao thêm một dòng nhắc.
-  const promptSpace = PROMPT_SPACE + (status && !status.tools.blender.ready ? 3 * REM : 0);
+  // Chừa chỗ cho thanh prompt, nhưng không để nó ép cảnh 3D còn quá nhỏ khi có nhiều ảnh.
+  const promptSpace = Math.min(promptHeight, 16 * REM) + REM;
   const insets = useMemo(() => {
     const docked = panel.kind !== "none";
     if (isMobile) {
@@ -138,13 +147,38 @@ export function Dashboard({ parsedOrders }: { parsedOrders: ParsedOrders }) {
   const setFarmStatus = (id: string, next: FarmStatus) =>
     setFarms((all) => all.map((f) => (f.id === id ? { ...f, status: next } : f)));
 
-  const renderWithBlender = async (prompt: string, options: RenderOptions) => {
+  const render = ({ mode, prompt, options, provider, downstream }: RunInput) => {
     setPanel({ kind: "log" });
     if (isMobile) setMenuOpen(false);
-    if (!dryRun) setFarmStatus(BLENDER_HUB_ID, "running");
-    const phase = await run({ tool: "blender", prompt, dryRun, options });
-    if (!dryRun) setFarmStatus(BLENDER_HUB_ID, phase === "done" ? "completed" : "idle");
+    if (mode === "keyword") return void run({ tool: "blender", prompt, dryRun, options });
+    if (!dryRun) refs.markUsed();
+    void run({ prompt, references: refs.references, provider, dryRun, options, downstream });
   };
+
+  // Farm sáng đèn theo giai đoạn đang chạy: Script Farm, Claude Workshop, Blender, rồi CMD hoặc Unity.
+  const live = job && !job.dryRun ? job : null;
+  const stagesNow = !live
+    ? ""
+    : live.stages.length
+      ? live.stages.map((s) => `${s.id}:${s.status}`).join(" ")
+      : live.tool === "blender"
+        ? `blender:${live.phase === "done" ? "completed" : live.phase}`
+        : "";
+  const runKey = live?.startedAt;
+  useEffect(() => {
+    if (!runKey || !stagesNow) return;
+    const stages = stagesNow.split(" ").map((s) => s.split(":") as [StageId, string]);
+    setFarms((all) =>
+      all.map((farm) => {
+        const mine = stages.filter(([id]) => farmOfStage(farm, id)).at(-1);
+        // Giai đoạn chưa tới lượt: xoá trạng thái còn lại từ lượt trước.
+        const waiting = farm.id === WORKSHOP_ID || farm.id === BLENDER_HUB_ID;
+        if (!mine) return waiting && stages[0][0] === "script" && farm.status !== "idle" ? { ...farm, status: "idle" } : farm;
+        const next: FarmStatus = mine[1] === "running" ? "running" : mine[1] === "completed" ? "completed" : "idle";
+        return farm.status === next ? farm : { ...farm, status: next };
+      }),
+    );
+  }, [runKey, stagesNow]);
 
   const launchTool = (tool: ToolId) => {
     setPanel({ kind: "log" });
@@ -158,9 +192,17 @@ export function Dashboard({ parsedOrders }: { parsedOrders: ParsedOrders }) {
     (sum, o) => sum + o.tasks.filter((t) => !t.done).length,
     0,
   );
-  const rendering = job?.phase === "running" && job.tool === "blender" && !job.dryRun;
+  const rendering =
+    live?.phase === "running" &&
+    (live.stages.length ? live.stages.at(-1)?.id === "blender" : live.tool === "blender");
   const previewUrl = latest ? `/renders/${latest.name}-preview.jpg` : null;
-  const percent = rendering ? job.percent : null;
+  const percent = rendering && live ? live.percent : null;
+  // Lượt đang xem có ảnh mẫu thì so với ảnh của chính lượt đó, không thì so với ảnh mới nhất.
+  const compared = live?.references.length
+    ? { references: live.references, result: live.result ?? null }
+    : latest?.references?.length
+      ? { references: latest.references, result: latest }
+      : null;
   const hubScreen = useMemo(() => ({ previewUrl, percent }), [previewUrl, percent]);
   const close = () => setPanel({ kind: "none" });
   const openPanel = (kind: "add" | "tasks" | "log") => {
@@ -192,12 +234,14 @@ export function Dashboard({ parsedOrders }: { parsedOrders: ParsedOrders }) {
         farms={farms}
         selectedId={selected?.id ?? null}
         tasksLeft={tasksLeft}
+        keyCount={keys.keys?.length ?? null}
         autoRotate={autoRotate}
         flowing={flowing}
         onToggleOpen={() => setMenuOpen((o) => !o)}
         onSelect={selectFarm}
         onAdd={() => openPanel("add")}
         onTasks={() => openPanel("tasks")}
+        onKeys={() => setKeysOpen(true)}
         onReset={() => {
           if (panel.kind === "farm") close();
           setResetKey((k) => k + 1);
@@ -227,16 +271,34 @@ export function Dashboard({ parsedOrders }: { parsedOrders: ParsedOrders }) {
       <PromptBar
         style={isMobile ? { left: 8, right: 8 } : { left: insets.left + 16, right: insets.right + 16 }}
         job={job}
-        blender={status?.tools.blender ?? null}
+        status={status}
+        keys={keys.keys}
+        refs={refs}
         dryRun={dryRun}
         onDryRun={setDryRun}
-        onRun={renderWithBlender}
+        onRun={render}
         onStop={stop}
         onOpenLog={() => openPanel("log")}
+        onOpenKeys={() => setKeysOpen(true)}
+        onHeight={setPromptHeight}
       />
 
       {panel.kind === "log" && (
-        <LogDrawer job={job} latest={latest} onOpenModel={setModel} onClose={close} />
+        <LogDrawer
+          job={job}
+          latest={latest}
+          onOpenModel={setModel}
+          onCompare={compared ? () => setCompareOpen(true) : undefined}
+          onClose={close}
+        />
+      )}
+      {keysOpen && <ApiKeyFactory api={keys} onClose={() => setKeysOpen(false)} />}
+      {compareOpen && compared && (
+        <CompareViewer
+          {...compared}
+          progress={live?.phase === "running" ? { percent: live.percent, message: live.message } : null}
+          onClose={() => setCompareOpen(false)}
+        />
       )}
       {model && (
         <ModelViewer name={model.name} title={model.prompt || "Mô hình"} onClose={() => setModel(null)} />
